@@ -135,6 +135,12 @@ final class PhoneModel: NSObject {
     /// The PushKit VoIP token as hex (the Contact's `pn-prid`), once iOS has issued one.
     private(set) var pushToken: String?
     private var pushRegistrar: PushRegistrar?
+    /// Latest push parameters a token change asked for, applied by `drainPushUpdates` —
+    /// latest-wins, so a burst of changes collapses to one re-REGISTER round per account.
+    private var pendingPushUpdate: PushConfiguration?
+    /// `drainPushUpdates` is running — set when spawned, cleared by the drain itself at the
+    /// end, so a change landing mid-drain is picked up by the loop rather than dropped.
+    private var pushUpdateDraining = false
     /// What an account asks the registrar for in a build that can register for push. A suspended
     /// app refreshes nothing, so the binding, and the push target with it, must outlive the
     /// suspension. Asked for even before a token exists: the expiry is set on add only, and the
@@ -272,6 +278,7 @@ final class PhoneModel: NSObject {
             ipChangeRetryTask = nil
             ipChangeInFlight = false
             pendingPathSignature = nil
+            pendingPushUpdate = nil
             engineState = .failed("\(error)")
             // The next trigger, a push or a scene coming to the foreground, starts again.
             engineStart = nil
@@ -416,28 +423,50 @@ final class PhoneModel: NSObject {
     /// A new or rotated token re-registers live accounts with it, and an invalidated one is
     /// withdrawn from them. Their expiry was already the push one (`pushRegistrationTimeout`),
     /// and `reRegister` keeps it.
+    ///
+    /// Token changes can arrive in bursts (launch, rotation, invalidation). Spawning a Task
+    /// per account per change would let an older token reach `reRegister` after a newer one —
+    /// the engine coalesces requests, but not the order tasks arrive in — and each burst would
+    /// cost every account another un-REGISTER + REGISTER round. So the newest parameters wait
+    /// in `pendingPushUpdate` and a single drain applies them: a burst collapses to one round
+    /// per account, always with the latest token.
     private func pushTokenChanged(_ token: String?) {
         guard token != pushToken else { return }
         pushToken = token
-        guard let token else {
+        let push: PushConfiguration
+        if let token {
+            note("push token \(token.prefix(8))…", to: .push)
+            guard let config = pushConfiguration else {
+                note("no team prefix in this build: REGISTER carries no push parameters", to: .push)
+                return
+            }
+            push = config
+        } else {
             note("push token invalidated: withdrawing it from live registrations", to: .push)
             guard Self.teamID != nil else { return }
             // An empty parameter string carries no push parameters, so the engine un-REGISTERs
             // the binding with the dead token and registers the Contact without them.
-            let withdrawn = PushConfiguration(params: "")
+            push = PushConfiguration(params: "")
+        }
+        pendingPushUpdate = push
+        guard !pushUpdateDraining else { return }
+        pushUpdateDraining = true
+        Task { [weak self] in await self?.drainPushUpdates() }
+    }
+
+    /// Applies `pendingPushUpdate` to every live account, then picks up whatever a token
+    /// change stored while it ran — latest wins, so intermediate tokens never reach the
+    /// registrar. Runs on the main actor (spawned from `pushTokenChanged`); each
+    /// `reRegister` suspends to the engine. Clears `pushUpdateDraining` only once nothing
+    /// is pending, so the flag can never strand an update or admit a second drain.
+    private func drainPushUpdates() async {
+        while let push = pendingPushUpdate {
+            pendingPushUpdate = nil
             for account in accountIDs.values {
-                Task { try? await engine.reRegister(account, updatingPush: withdrawn) }
+                try? await engine.reRegister(account, updatingPush: push)
             }
-            return
         }
-        note("push token \(token.prefix(8))…", to: .push)
-        guard let push = pushConfiguration else {
-            note("no team prefix in this build: REGISTER carries no push parameters", to: .push)
-            return
-        }
-        for account in accountIDs.values {
-            Task { try? await engine.reRegister(account, updatingPush: push) }
-        }
+        pushUpdateDraining = false
     }
 
     /// After a VoIP push has been reported to CallKit: start the engine if the push launched
@@ -449,6 +478,8 @@ final class PhoneModel: NSObject {
     /// re-REGISTER can wait on the dead socket until its transaction times out (~33 s);
     /// ip_change shuts the transports down and registers over a fresh connection at once.
     /// Experimental: it also tears down a connection that is still alive (Tech-Debt OH-12).
+    /// Either way the new registration is what makes the server hand over the INVITE.
+    ///
     /// Either way the new registration is what makes the server hand over the INVITE.
     private func wakeForPush() async {
         note("VoIP push — waking the engine (\(engineStateText))", to: .push)
@@ -553,6 +584,7 @@ final class PhoneModel: NSObject {
         ipChangeRetryTask = nil
         ipChangeInFlight = false
         pendingPathSignature = nil
+        pendingPushUpdate = nil
         await engine.hangupAll()
         await engine.shutdown()
         engineState = .idle
