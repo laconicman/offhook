@@ -157,7 +157,7 @@ final class PhoneModel: NSObject {
         pushRegistrar = PushRegistrar(
             handler: VoIPPushHandler(engine: engine, callKit: callKit),
             tokenChanged: { [weak self] token in self?.pushTokenChanged(token) },
-            callReported: { [weak self] in await self?.wakeForPush() })
+            callReported: { [weak self] report in await self?.wakeForPush(for: report) })
         // Debug-tool hooks: prefill the fields from the environment (`simctl launch` with
         // SIMCTL_CHILD_*, or an Xcode scheme), so scripted smokes and the two-sim harness
         // (Tech-Debt OH-8) never need UI typing. Absent variables leave the defaults.
@@ -480,8 +480,25 @@ final class PhoneModel: NSObject {
     /// Experimental: it also tears down a connection that is still alive (Tech-Debt OH-12).
     /// Either way the new registration is what makes the server hand over the INVITE.
     ///
-    /// Either way the new registration is what makes the server hand over the INVITE.
-    private func wakeForPush() async {
+    /// `report` is the push's ``IncomingCallReport`` — `nil` when CallKit refused to ring (or
+    /// the push wasn't VoIP), `isNew == false` when it deduplicated onto a call already
+    /// reported: the INVITE beat the push, or an earlier delivery of the same push did.
+    ///
+    /// Only a `.running` engine gates on `isNew`: its wake-up is an ip_change that kills
+    /// every transport, live ones included (OH-12), and a deduplicated push has nothing new
+    /// to deliver — the engine that reported the call is the one that will take its INVITE.
+    /// An absent or failed engine starts for any reported call: the pending INVITE needs it
+    /// regardless of which delivery rang CallKit, so a deduplicated push retries a failed
+    /// start exactly as before.
+    private func wakeForPush(for report: IncomingCallReport?) async {
+        guard let report else {
+            note("VoIP push — no CallKit report; engine stays \(engineStateText)", to: .push)
+            return
+        }
+        if engineState == .running, !report.isNew {
+            note("VoIP push — call already reported; engine stays running", to: .push)
+            return
+        }
         note("VoIP push — waking the engine (\(engineStateText))", to: .push)
         switch engineState {
         case .idle, .failed:

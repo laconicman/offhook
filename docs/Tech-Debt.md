@@ -205,10 +205,11 @@ is what a registrar sees, and only while SIP outbound is offered.
 - **Discharge.** [Instance-ID](./Instance-ID.md): an app-supplied, stored instance ID exposed
   through the engine's account config. Wanted before push ([Roadmap](./Roadmap.md): Next).
 
-### OH-12 — a push to a running engine always runs ip_change · *open, experimental*
+### OH-12 — a push to a running engine runs ip_change · *open, experimental*
 
 When a VoIP push finds the engine `.running`, `PhoneModel.wakeForPush` calls
-`pjsua_handle_ip_change()`. That is right for a push to a suspended app. iOS closed the TCP
+`pjsua_handle_ip_change()` — since the dedup gate, only when the push bound a call CallKit
+hadn't seen yet. That is right for a push to a suspended app. iOS closed the TCP
 connection and pjsip never saw it, so a plain re-REGISTER would wait on the dead socket until its
 transaction times out (~33 s). It is wrong when the connection is alive. Flexisip pushes even then,
 and it sends the INVITE over that connection at the same moment. ip_change shuts down every TCP/TLS
@@ -241,6 +242,12 @@ transport, the live one included.
     means the INVITE already arrived over a live connection, and the push has nothing to wake. The
     CallKit side may still need closing, e.g. updating the reported call. This needs a Kit query:
     the router's `isKnownCall` can't tell a push-only entry from one with an engine call.
+    *Partially landed:* `VoIPPushHandler.handleIncomingPush` returns an `IncomingCallReport`
+    whose `isNew` is `false` for exactly this dedup — the INVITE reported first, or an earlier
+    delivery of the same push did — and `wakeForPush` skips the ip_change on it while the
+    engine is `.running`, so a deduplicated push no longer kills a healthy connection. A *new*
+    push to a `.running` engine with a live connection still does, and `.idle`/`.failed`
+    engines still start for any reported call; the engine-call-level check remains open.
   - **A registration coordinator**, as one production softphone runs:
     - single-flight REGISTER;
     - a bounded coalescing window, which push and network change bypass;
