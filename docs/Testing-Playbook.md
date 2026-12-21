@@ -390,7 +390,10 @@ ephemeral by default.
 `FileLogMirror` polls `OSLogStore` for this process once a second and appends every
 `io.github.laconicman*` line — app and Kit categories alike — to `Documents/offhook.log`
 (`offhook.log.1` keeps the previous 4 MB generation). It starts at launch, so a **cold push
-launch's** lines are captured too, where `--console` cannot attach. The `pjsip` category is
+launch's** lines are captured too, where `--console` cannot attach, and flushes on
+backgrounding so a kill loses under a second rather than the poll interval. It sees what the
+unified log keeps — debug-level lines are memory-only and may not reach the file (the app's
+categories all log at `.default` and above). The `pjsip` category is
 skipped: the SIP file already has it at every level. Pull it like `accounts.json`:
 
 ```sh

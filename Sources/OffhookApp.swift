@@ -25,6 +25,9 @@ struct OffhookApp: App {
         // as one.
         .onChange(of: scenePhase) { _, phase in
             Logger.app.notice("scene \(String(describing: phase), privacy: .public)")
+            #if DEBUG
+            if phase == .background { FileLogMirror.shared.flush() }
+            #endif
         }
         // A softphone needs no tap to come up: the engine starts, and the saved accounts register,
         // once a scene is in the foreground. A VoIP push launch has no such scene; the push starts

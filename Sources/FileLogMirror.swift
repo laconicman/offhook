@@ -40,6 +40,12 @@ actor FileLogMirror {
         Task { await self.run() }
     }
 
+    /// Drains pending entries now. Called on backgrounding: a suspension can end in a kill, and
+    /// the poll interval would otherwise lose up to a second of the push-handling tail.
+    nonisolated func flush() {
+        Task { await self.poll() }
+    }
+
     private func run() async {
         while !Task.isCancelled {
             poll()
