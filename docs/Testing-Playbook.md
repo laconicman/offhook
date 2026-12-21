@@ -293,8 +293,8 @@ privacy rules: [Design](./Design.md), "Logging".
 
 | Source | Unified log | Debug builds also |
 |---|---|---|
-| Offhook (`PhoneModel.note`, scene phase) | subsystem = bundle ID; categories `app`, `engine`, `accounts`, `calls`, `push` | — |
-| SwiftPJSUAKit | subsystem `io.github.laconicman.SwiftPJSUAKit` | — |
+| Offhook (`PhoneModel.note`, scene phase) | subsystem = bundle ID; categories `app`, `engine`, `accounts`, `calls`, `push` | `Documents/offhook.log` (+ `.1` rotated) |
+| SwiftPJSUAKit | subsystem `io.github.laconicman.SwiftPJSUAKit` | `Documents/offhook.log` |
 | pjsip, via the engine's `logSink` | category `pjsip`, level mapped below | `Library/Caches/Logs/sip-<UTC>.log` |
 
 One predicate reads all of it: `subsystem BEGINSWITH "io.github.laconicman"`.
@@ -359,10 +359,29 @@ why a cold push launch never registered: `bind() error: Address already in use [
 A push launch has no `OFFHOOK_PORT=0`, so the engine tried 5060 (§4). Fixed since: ports are
 ephemeral by default.
 
+### After the fact: `Documents/offhook.log` (debug builds, no archive)
+
+`FileLogMirror` polls `OSLogStore` for this process once a second and appends every
+`io.github.laconicman*` line — app and Kit categories alike — to `Documents/offhook.log`
+(`offhook.log.1` keeps the previous 4 MB generation). It starts at launch, so a **cold push
+launch's** lines are captured too, where `--console` cannot attach. The `pjsip` category is
+skipped: the SIP file already has it at every level. Pull it like `accounts.json`:
+
+```sh
+xcrun devicectl device copy from --device $D --domain-type appDataContainer \
+  --domain-identifier io.github.laconicman.offhook --source Documents/offhook.log \
+  --destination offhook.log
+```
+
+Same privacy rules as the unified log: a Kit value logged `.private` arrives as
+`<mask.hash: '…'>` — still enough to correlate two pushes for one call. It cannot see the
+*system's* side (callservicesd, CallKit refusals, RunningBoard) — for that, the archive below.
+
 ### After the fact: the app's own lines
 
-The device's unified log holds the only copy of the app's lines. The app can't read lines from
-an earlier process: on iOS `OSLogStore` is `.currentProcessIdentifier` only.
+For the system side, or for a build without the mirror, the device's unified log holds the
+only copy of the app's lines. The app can't read lines from an earlier process: on iOS
+`OSLogStore` is `.currentProcessIdentifier` only.
 
 - **`sudo log collect` works** and needs your password, so the owner runs it:
 
@@ -376,21 +395,29 @@ an earlier process: on iOS `OSLogStore` is `.currentProcessIdentifier` only.
   app in the background), the Kit's receipt and report, `waking the engine (idle)`, and
   `start failed: PJSUAError(120048: Address already in use)`. A value the Kit logs as private
   shows as `<mask.hash: '…'>`.
+
+  The ~270 MB is mostly not yours: `dsc/` inside the archive is a ~185 MB persistent system
+  database shipped in every pull, and the rest is the *whole device's* unified-log history —
+  `--last` does not shrink the tar. Deleting `dsc/` before `log show` is safe and roughly
+  halves the work; there is nothing to rotate or split on our side.
 - **`xcrun devicectl device sysdiagnose` does not work here.** Every call, `--dry-run-only`
   included, fails with `CoreDeviceCLISupport.DiagnoseError error 0`, whether the phone is locked
   or not.
 
 ### Considered, not adopted yet
 
-- **libimobiledevice `idevicesyslog`** (Homebrew 1.4.0, released 2025-10-10, LGPL-2.1). It
-  streams the device log live, cold launches included, with no sudo.
-  - **How it works:** it talks to Apple's `usbmuxd` (`/var/run/usbmuxd`, which any local user
+- **libimobiledevice `idevicesyslog`** (Homebrew 1.4.0, released 2025-10-10, LGPL-2.1). Tested
+  2026-12-22 on iOS 27.2.1 over `-n` (network pairing):
+  - `idevicesyslog -u $D archive <path>` produces a `.logarchive` equivalent to `log collect`
+    — three ~255 MB pulls this way, app lines recovered with `log show --archive` + the
+    subsystem predicate. Works, but no smaller than `log collect`.
+  - Its **live** stream does not relay app `os_log` (0-byte captures for Offhook categories),
+    so it is not a console replacement — `devicectl --console` above is.
+  - How it works: it talks to Apple's `usbmuxd` (`/var/run/usbmuxd`, which any local user
     can open), uses the existing host pairing record that usbmuxd hands out, and starts the
     phone's `com.apple.os_trace_relay` service.
-  - **Trust:** installing it adds a tool, not a privilege. But that pairing can also back up the
+  - Trust: installing it adds a tool, not a privilege. But that pairing can also back up the
     phone and install apps, so you are trusting the Homebrew build.
-  - **Limits:** its output has no subsystem or category, so filter with `-p Offhook` and
-    `-m <text>`. Untested with iOS 26.
-- **pymobiledevice3** (GPL-3.0, Python). `syslog live` streams structured lines with filters. Its
-  iOS 17+ developer services need a tunnel, which needs sudo.
+- **pymobiledevice3** (GPL-3.0, Python). `syslog live` streamed nothing of the app's
+  `os_log` either (same session); its iOS 17+ developer services need a tunnel, which needs sudo.
 - **Console.app** shows the device live, but it is a GUI, which an agent can't drive well.

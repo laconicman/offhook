@@ -11,6 +11,12 @@ struct OffhookApp: App {
     @State private var model = PhoneModel()
     @Environment(\.scenePhase) private var scenePhase
 
+    init() {
+        #if DEBUG
+        FileLogMirror.shared.start()
+        #endif
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView(model: model)
