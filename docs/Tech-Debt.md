@@ -263,6 +263,17 @@ transport, the live one included.
 
   Read `waking the engine (…)` and the SIP file ([Testing-Playbook](./Testing-Playbook.md) §9).
 
+- **Device run, 2026-10-12** (iPhone 16 Pro, iOS 27.2.1, Flexisip lab `pusher`, full log in
+  `sip-infra/tests/03-push/RESULTS.md` "duplicate-push dedup"): a duplicate push for an
+  already-reported call-id dedups (`isNew == false`) and skips both the CallKit re-report and
+  the ip_change — and **iOS does not kill the app** for the missing re-report, awake or
+  push-woken (≥45–96 s observed). A suspended app can't hit this dedup at all: the ringing
+  CallKit call holds a `CSDVoIPProcessAssertion` until the ~45 s pending-entry sweep, which
+  evicts the registry entry as it ends the call — a later push for that call-id is `isNew`
+  again and re-reports. Side observation: CallKit refused a report to a Focus/DND filter
+  ("did not pass DND filter", surfaced as `callUUIDAlreadyExists` code 3); the kit evicts
+  on refusal, so a duplicate push doubles as the retry that completed the call.
+
 ## See Also
 
 - [Design](./Design.md) · [Roadmap](./Roadmap.md) · [Prior-Art](./Prior-Art.md)
