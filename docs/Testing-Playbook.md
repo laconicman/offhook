@@ -338,6 +338,32 @@ suspended, not killed) streams live: `[app] scene background` → `[VoIPPushHand
 It cannot attach to a process iOS starts itself. A **cold** push launch has no console, and no
 environment variables either, so `OFFHOOK_*` hooks don't apply to it.
 
+### Live on a running app, or a cold push launch: `idevicesyslog`
+
+`idevicesyslog` (libimobiledevice, Homebrew) streams the device log live over usbmuxd — no
+sudo, and it is *not* a per-process attach, so it covers processes iOS launches itself.
+Verified 2026-12-22 on iOS 27.2.1, device paired over the network (`-n` is required then):
+
+```sh
+idevicesyslog -u $D -n --no-colors -p 'Offhook|callservicesd|pkd|apsd|InCallService|donotdisturbd'
+```
+
+- `-p` takes `|`-separated process names. `Offhook` alone gives the app's `os_log` — lines
+  arrive as `Offhook(Offhook.debug.dylib)[pid] <Level>: …` plus in-process frameworks
+  (CallKit's "asked to report a new incoming call" / "Received CSD reply", CallKit,
+  RunningBoardServices state changes). There is no subsystem/category column; filter by
+  process and message text (`-m`).
+- Adding the daemons shows the whole push pipeline live: `apsd` delivery →
+  callservicesd's `CSDVoIPProcessAssertion`, VoIP payload hand-off, "Successfully launched
+  application", `reportNewIncomingCallWithUUID`, the commtrustd/IncomingCallFilter verdict —
+  the system's side that used to need a 271 MB archive. One VoIP push produced ~2.4k lines
+  across those processes; unfiltered the device emits ~4k lines/s.
+- `-q`'s quiet list hides most daemons (`callservicesd`, `apsd`, `runningboardd`,
+  `SpringBoard`, `kernel` are all on it) — do not combine `-q` with daemon hunting.
+- `<private>` redaction matches the unified log; dynamic values stay masked, same as
+  `log show`.
+- A stream started *before* the push catches the cold launch: send the push while it runs.
+
 On the simulator: `SIMCTL_CHILD_OS_ACTIVITY_DT_MODE=YES xcrun simctl launch --console-pty …`,
 or `xcrun simctl spawn <sim> log stream --level debug --predicate 'subsystem BEGINSWITH "io.github.laconicman"'`.
 
@@ -406,18 +432,12 @@ only copy of the app's lines. The app can't read lines from an earlier process: 
 
 ### Considered, not adopted yet
 
-- **libimobiledevice `idevicesyslog`** (Homebrew 1.4.0, released 2025-10-10, LGPL-2.1). Tested
-  2026-12-22 on iOS 27.2.1 over `-n` (network pairing):
-  - `idevicesyslog -u $D archive <path>` produces a `.logarchive` equivalent to `log collect`
-    — three ~255 MB pulls this way, app lines recovered with `log show --archive` + the
-    subsystem predicate. Works, but no smaller than `log collect`.
-  - Its **live** stream does not relay app `os_log` (0-byte captures for Offhook categories),
-    so it is not a console replacement — `devicectl --console` above is.
-  - How it works: it talks to Apple's `usbmuxd` (`/var/run/usbmuxd`, which any local user
-    can open), uses the existing host pairing record that usbmuxd hands out, and starts the
-    phone's `com.apple.os_trace_relay` service.
-  - Trust: installing it adds a tool, not a privilege. But that pairing can also back up the
-    phone and install apps, so you are trusting the Homebrew build.
-- **pymobiledevice3** (GPL-3.0, Python). `syslog live` streamed nothing of the app's
-  `os_log` either (same session); its iOS 17+ developer services need a tunnel, which needs sudo.
+- **libimobiledevice `idevicesyslog` `archive PATH`** — same device, same session: produces a
+  `.logarchive` equivalent to `log collect` (~255 MB), app lines recovered with
+  `log show --archive` + the subsystem predicate. Works, but no smaller than `log collect`.
+  Trust note: the usbmuxd pairing it uses can also back up the phone and install apps, so you
+  are trusting the Homebrew build.
+- **pymobiledevice3** (GPL-3.0, Python). `syslog live` produced 0 bytes and hung silently —
+  its iOS 17+ developer services need a tunnel, which needs sudo. Not usable here; the
+  idevicesyslog relay covers the same ground without one.
 - **Console.app** shows the device live, but it is a GUI, which an agent can't drive well.
