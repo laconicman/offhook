@@ -31,6 +31,16 @@ xcodebuild test -scheme Offhook -destination 'platform=iOS Simulator,name=iPhone
   -only-testing:OffhookTests/OffhookIntegrationTests/test03_allConfiguredAccountsRegister
 ```
 
+**Pre-grant the Simulator's TCC prompts** before an unattended run of the app (not needed for the
+tool-hosted suites — they have no host app): otherwise the first mic/camera use stops on an
+Allow dialog nobody is watching.
+
+```sh
+S=<sim-udid>                         # xcrun simctl list devices booted
+xcrun simctl privacy $S grant microphone io.github.laconicman.offhook
+xcrun simctl privacy $S grant camera     io.github.laconicman.offhook
+```
+
 ## 2. Why nothing in the table runs XCTest on a device
 
 An XCTest bundle is either **app-hosted** — injected into a host application, which XCTest
@@ -178,6 +188,7 @@ environment (§9).
 | `198.18.0.1` as the local address, on the Mac *and* the phone | A **VPN tunnel**, not a LAN address — `utun4` on the Mac, Psiphon on the device. 198.18.0.0/15 is RFC 2544 benchmarking space that VPN clients like. Every live result recorded so far is a *VPN-on* result; VPN-off is untested (§7). |
 | `IP address change detected for account 0 (… --> …). Updating registration (using method 4)` | Working as designed. See §7. |
 | `dig`/`host` time out while the app resolves fine | Both talk to a nameserver directly and a full-tunnel VPN breaks that. Use `dscacheutil -q host -a name <host>`, which asks the resolver the app uses. |
+| Simulator: `pjsua_aud.c Unable to open sound device` (`status=506637`/`450851`), `AUIOClient_StartIO failed (-66637)`, `AQMEIO timed out`, host `coreaudiod` logging `skipping cycle due to overload`; the call ends ~1 s after dialing | The **Mac's** audio is wedged, not the app (seen 2026-10-29 after it had worked hours earlier; `coreaudiod` at 40 % CPU for weeks). `sudo killall coreaudiod` *and* quit/reopen Simulator.app; if it persists, reboot the Mac. Granting mic/camera TCC (§1) does not help. With CallKit in the loop the `CXCall` dies ~200 ms after `CXStartCallAction` as well, so no engine-side fallback rescues the Simulator leg. |
 | several different `Executed N tests` lines from one `swift-pjsua-Package` run | `xcodebuild` prints a total per *suite*, per *bundle* and per *run*. The package has **8 tests in `SwiftPJSUATests`** (6 of them `TLSTransportTests`) and **8 in `SwiftPJSUAKitTests`**. Read the last line, or use `-only-testing:`. |
 
 ## 7. Contact rewrite, and what is still untested
