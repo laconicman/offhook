@@ -457,13 +457,18 @@ final class PhoneModel: NSObject {
     /// Applies `pendingPushUpdate` to every live account, then picks up whatever a token
     /// change stored while it ran — latest wins, so intermediate tokens never reach the
     /// registrar. Runs on the main actor (spawned from `pushTokenChanged`); each
-    /// `reRegister` suspends to the engine. Clears `pushUpdateDraining` only once nothing
-    /// is pending, so the flag can never strand an update or admit a second drain.
+    /// `reRegister` suspends to the engine and waits for the registrar's answer, so the
+    /// accounts go concurrently — a stalled registrar must not hold the others' token
+    /// update hostage (the engine runs different accounts' operations in parallel; only
+    /// same-account and ip_change turns conflict). Clears `pushUpdateDraining` only once
+    /// nothing is pending, so the flag can never strand an update or admit a second drain.
     private func drainPushUpdates() async {
         while let push = pendingPushUpdate {
             pendingPushUpdate = nil
-            for account in accountIDs.values {
-                try? await engine.reRegister(account, updatingPush: push)
+            await withTaskGroup(of: Void.self) { group in
+                for account in accountIDs.values {
+                    group.addTask { try? await self.engine.reRegister(account, updatingPush: push) }
+                }
             }
         }
         pushUpdateDraining = false
@@ -601,6 +606,8 @@ final class PhoneModel: NSObject {
         ipChangeRetryTask = nil
         ipChangeInFlight = false
         pendingPathSignature = nil
+        // `pushUpdateDraining` is left alone: an in-flight drain clears it when it exits —
+        // clearing it here would let a later token change spawn a second, overlapping drain.
         pendingPushUpdate = nil
         await engine.hangupAll()
         await engine.shutdown()
