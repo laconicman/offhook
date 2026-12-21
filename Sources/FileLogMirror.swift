@@ -7,14 +7,15 @@ import OSLog
 /// (docs/Testing-Playbook.md §9). Modelled on partner-ios's FlatLogger `DebugOSLogFileMirror`,
 /// reduced to one file: the `pjsip` category is skipped because the engine already writes every
 /// level to `Library/Caches/Logs/sip-<UTC>.log`.
-final class FileLogMirror {
+///
+/// The actor is the whole synchronization story: the poll loop and the file appends serialize
+/// on it — no queue, no lock, no `@unchecked Sendable`.
+actor FileLogMirror {
     static let shared = FileLogMirror()
 
     /// One live file plus one rotated generation — 8 MB worst case.
     private static let maxBytes: UInt64 = 4 * 1024 * 1024
 
-    private let queue = DispatchQueue(label: "io.github.laconicman.offhook.filelog")
-    private var timer: DispatchSourceTimer?
     private var store: OSLogStore?
     /// `.distantPast` on purpose: the store is scoped to this process, so the first poll exports
     /// the whole launch — including the lines logged before `start()` ran.
@@ -34,14 +35,15 @@ final class FileLogMirror {
         return formatter
     }()
 
-    func start() {
-        queue.async { [self] in
-            guard timer == nil else { return }
-            let timer = DispatchSource.makeTimerSource(queue: queue)
-            timer.schedule(deadline: .now() + 0.5, repeating: 1.0)
-            timer.setEventHandler { [weak self] in self?.poll() }
-            timer.resume()
-            self.timer = timer
+    /// Callable from synchronous contexts (e.g. `App.init`); the loop hops onto the actor.
+    nonisolated func start() {
+        Task { await self.run() }
+    }
+
+    private func run() async {
+        while !Task.isCancelled {
+            poll()
+            try? await Task.sleep(for: .seconds(1))
         }
     }
 
@@ -79,7 +81,7 @@ final class FileLogMirror {
         }
     }
 
-    /// Runs on `queue` (from `poll`). Rotates `offhook.log` to `offhook.log.1` past `maxBytes`.
+    /// Rotates `offhook.log` to `offhook.log.1` past `maxBytes`.
     private func append(line: String) {
         let data = Data((line + "\n").utf8)
         let fm = FileManager.default
